@@ -11,11 +11,17 @@ import 'screens/location_screen.dart';
 import 'screens/listening_screen.dart';
 import 'screens/scanning_screen.dart';
 import 'screens/analyzing_screen.dart';
+import 'screens/chat_screen.dart'; // ← import ChatScreen
+import 'package:runanywhere/runanywhere.dart';
+import 'package:runanywhere_llamacpp/runanywhere_llamacpp.dart';
+import 'package:runanywhere_onnx/runanywhere_onnx.dart';
 
-void main() {
+// -------------------
+// Initialize RunAnyWhere
+// -------------------
+Future<void> initRunAnywhere() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // Set system UI overlay style
   SystemChrome.setSystemUIOverlayStyle(
     const SystemUiOverlayStyle(
       statusBarColor: Colors.transparent,
@@ -23,9 +29,33 @@ void main() {
     ),
   );
 
+  try {
+    await RunAnywhere.initialize(
+      apiKey: "sk-zjOI2azbOSc_N-2rdOTiLA",
+    );
+
+    await LlamaCpp.register();
+    await Onnx.register();
+
+    // ignore: avoid_print
+    print("RunAnyWhere SDK initialized");
+  } on Exception catch (e) {
+    // ignore: avoid_print
+    print("RunAnyWhere init failed: $e");
+  }
+}
+
+// -------------------
+// App entry point
+// -------------------
+Future<void> main() async {
+  await initRunAnywhere();
   runApp(const MyApp());
 }
 
+// -------------------
+// App root widget
+// -------------------
 class MyApp extends StatelessWidget {
   const MyApp({super.key});
 
@@ -47,6 +77,7 @@ class MyApp extends StatelessWidget {
         initialRoute: '/',
         routes: {
           '/': (context) => const HomeScreen(),
+          '/chat': (context) => ChatScreen(),          // ← now exists
           '/danger': (context) => const DangerModeScreen(),
           '/fake-call': (context) => const FakeCallScreen(),
           '/contacts': (context) => const ContactsScreen(),

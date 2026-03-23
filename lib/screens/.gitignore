@@ -1,0 +1,39 @@
+# Flutter/Dart
+.dart_tool/
+.packages
+.pub-cache/
+.pub/
+build/
+.flutter-plugins
+.flutter-plugins-dependencies
+.flutter-versions
+
+# Android
+.gradle/
+local.properties
+*.iml
+.idea/
+*.apk
+*.aab
+*.so
+*.log
+
+# VS Code
+.vscode/
+
+# macOS
+.DS_Store
+
+# IntelliJ
+*.ipr
+*.iws
+*.iml
+out/
+
+# Generated files
+generated_plugin_registrant.*
+
+# Misc
+*.lock
+*.tmp
+*.swp

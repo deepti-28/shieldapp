@@ -24,7 +24,11 @@ dependencies:
   url_launcher: ^6.2.4
 
   # HTTP Client for Backend API
-  http: ^1.1.0
+
+  http: ^1.2.2             # for calling your backend
+  runanywhere: ^0.15.9
+  runanywhere_llamacpp: ^0.15.9
+  runanywhere_onnx: ^0.15.9
 
   # Animations
   flutter_animate: ^4.5.0
