@@ -20,8 +20,11 @@ dependencies:
   geolocator: ^11.0.0
   geocoding: ^3.0.0
 
-  # Phone Call (Optional - uncomment to enable real calls)
-  # url_launcher: ^6.2.4
+  # Phone Call
+  url_launcher: ^6.2.4
+
+  # HTTP Client for Backend API
+  http: ^1.1.0
 
   # Animations
   flutter_animate: ^4.5.0

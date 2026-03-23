@@ -1,8 +1,8 @@
-import 'dart:async';
-import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../providers/app_provider.dart';
 
 class LocationScreen extends StatefulWidget {
@@ -13,370 +13,603 @@ class LocationScreen extends StatefulWidget {
 }
 
 class _LocationScreenState extends State<LocationScreen> {
-  double _lat = 37.7749;
-  double _lng = -122.4194;
-  int _accuracy = 12;
-  bool _copied = false;
-  Set<String> _selectedContacts = {};
-  bool _isSharing = false;
-  Timer? _locationTimer;
+  bool _isLoading = false;
+  Position? _currentPosition;
+  String _currentAddress = 'Fetching address...';
+  String _errorMessage = '';
 
   @override
   void initState() {
     super.initState();
-    // Simulate location updates
-    _lat += (math.Random().nextDouble() - 0.5) * 0.01;
-    _lng += (math.Random().nextDouble() - 0.5) * 0.01;
-    _accuracy = math.Random().nextInt(16) + 5;
-
-    _locationTimer = Timer.periodic(const Duration(seconds: 3), (timer) {
-      setState(() {
-        _lat += (math.Random().nextDouble() - 0.5) * 0.0001;
-        _lng += (math.Random().nextDouble() - 0.5) * 0.0001;
-      });
-    });
+    _getCurrentLocation();
   }
 
-  @override
-  void dispose() {
-    _locationTimer?.cancel();
-    super.dispose();
+  Future<void> _getCurrentLocation() async {
+    setState(() {
+      _isLoading = true;
+      _errorMessage = '';
+    });
+
+    try {
+      bool serviceEnabled = await Geolocator.isLocationServiceEnabled();
+      if (!serviceEnabled) {
+        setState(() {
+          _errorMessage = 'Location services are disabled. Please enable them in settings.';
+          _isLoading = false;
+        });
+        return;
+      }
+
+      LocationPermission permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+        if (permission == LocationPermission.denied) {
+          setState(() {
+            _errorMessage = 'Location permissions are denied. Please grant permission.';
+            _isLoading = false;
+          });
+          return;
+        }
+      }
+
+      if (permission == LocationPermission.deniedForever) {
+        setState(() {
+          _errorMessage = 'Location permissions are permanently denied. Please enable in app settings.';
+          _isLoading = false;
+        });
+        return;
+      }
+
+      Position position = await Geolocator.getCurrentPosition(
+        desiredAccuracy: LocationAccuracy.high,
+      );
+
+      setState(() {
+        _currentPosition = position;
+      });
+
+      if (mounted) {
+        Provider.of<AppProvider>(context, listen: false)
+            .updateLocationCoordinates(position.latitude, position.longitude);
+      }
+
+      await _getAddressFromBackend(position);
+
+    } catch (e) {
+      setState(() {
+        _errorMessage = 'Error getting location: ${e.toString()}';
+      });
+    } finally {
+      setState(() {
+        _isLoading = false;
+      });
+    }
+  }
+
+  Future<void> _getAddressFromBackend(Position position) async {
+    try {
+      final provider = Provider.of<AppProvider>(context, listen: false);
+
+      String address = await provider.fetchAddressFromBackend(
+        position.latitude,
+        position.longitude,
+      );
+
+      setState(() {
+        _currentAddress = address;
+      });
+
+      if (mounted) {
+        provider.updateLocation(address);
+      }
+
+      await provider.storeLocationInBackend(
+        position.latitude,
+        position.longitude,
+        address,
+        position.accuracy,
+        'user_001',
+      );
+
+    } catch (e) {
+      setState(() {
+        _currentAddress = 'Could not fetch address';
+      });
+    }
+  }
+
+  Future<void> _openInMaps() async {
+    if (_currentPosition == null) {
+      _showSnackBar('Location not available', Colors.red);
+      return;
+    }
+
+    try {
+      final lat = _currentPosition!.latitude;
+      final lng = _currentPosition!.longitude;
+
+      // Open in browser (works on emulator without Google Maps app)
+      final mapsUrl = 'https://www.google.com/maps/search/?api=1&query=$lat,$lng';
+      final url = Uri.parse(mapsUrl);
+
+      if (await canLaunchUrl(url)) {
+        await launchUrl(
+          url,
+          mode: LaunchMode.externalApplication,
+        );
+        _showSnackBar('Opened location in browser', Colors.green);
+      } else {
+        _showSnackBar('Could not open maps', Colors.red);
+      }
+    } catch (e) {
+      _showSnackBar('Error: ${e.toString()}', Colors.red);
+    }
   }
 
   void _copyCoordinates() {
-    Clipboard.setData(ClipboardData(text: '${_lat.toStringAsFixed(6)}, ${_lng.toStringAsFixed(6)}'));
-    setState(() => _copied = true);
-    Future.delayed(const Duration(seconds: 2), () {
-      if (mounted) setState(() => _copied = false);
-    });
+    if (_currentPosition != null) {
+      final coordinates = '${_currentPosition!.latitude}, ${_currentPosition!.longitude}';
+      Clipboard.setData(ClipboardData(text: coordinates));
+      _showSnackBar('Coordinates copied to clipboard', Colors.green);
+    }
   }
 
-  void _shareLocation(AppProvider provider) {
-    if (_selectedContacts.isEmpty) return;
-    setState(() => _isSharing = true);
-    Future.delayed(const Duration(milliseconds: 1500), () {
-      if (mounted) {
-        setState(() {
-          _isSharing = false;
-          _selectedContacts.clear();
-        });
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Location shared with ${_selectedContacts.length} contact(s)!')),
-        );
-      }
-    });
+  void _shareLocation() async {
+    if (_currentPosition == null) {
+      _showSnackBar('Location not available', Colors.red);
+      return;
+    }
+
+    final lat = _currentPosition!.latitude;
+    final lng = _currentPosition!.longitude;
+    final locationUrl = 'https://www.google.com/maps/search/?api=1&query=$lat,$lng';
+
+    Clipboard.setData(ClipboardData(
+      text: 'My current location: $locationUrl\nAddress: $_currentAddress',
+    ));
+
+    _showSnackBar('Location link copied to clipboard', Colors.green);
+  }
+
+  void _showSnackBar(String message, Color color) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor: color,
+        behavior: SnackBarBehavior.floating,
+        duration: const Duration(seconds: 2),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: Container(
-        decoration: const BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [Color(0xFFEFF6FF), Colors.white, Color(0xFFFAF5FF)],
+      appBar: AppBar(
+        title: const Text('Live Location'),
+        backgroundColor: Colors.purple,
+        foregroundColor: Colors.white,
+        elevation: 0,
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.refresh),
+            onPressed: _isLoading ? null : _getCurrentLocation,
+            tooltip: 'Refresh Location',
           ),
-        ),
-        child: SafeArea(
-          child: Column(
-            children: [
-              // Header
-              Container(
-                padding: const EdgeInsets.all(24),
-                decoration: BoxDecoration(
-                  color: Colors.white.withOpacity(0.8),
-                  border: Border(bottom: BorderSide(color: Colors.grey[300]!)),
-                ),
-                child: Row(
-                  children: [
-                    IconButton(
-                      icon: const Icon(Icons.arrow_back, size: 24),
-                      onPressed: () => Navigator.pop(context),
+        ],
+      ),
+      body: _isLoading
+          ? Center(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  const CircularProgressIndicator(),
+                  const SizedBox(height: 16),
+                  Text(
+                    'Fetching your location...',
+                    style: TextStyle(
+                      fontSize: 16,
+                      color: Colors.grey[600],
                     ),
-                    const SizedBox(width: 16),
-                    const Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                  ),
+                ],
+              ),
+            )
+          : _errorMessage.isNotEmpty
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24.0),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        Text('Live Location', style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
-                        SizedBox(height: 4),
-                        Text('Real-time GPS tracking', style: TextStyle(fontSize: 14, color: Colors.grey)),
+                        Icon(
+                          Icons.error_outline,
+                          size: 80,
+                          color: Colors.red[400],
+                        ),
+                        const SizedBox(height: 24),
+                        Text(
+                          _errorMessage,
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            fontSize: 16,
+                            height: 1.5,
+                          ),
+                        ),
+                        const SizedBox(height: 32),
+                        ElevatedButton.icon(
+                          onPressed: _getCurrentLocation,
+                          icon: const Icon(Icons.refresh),
+                          label: const Text('Try Again'),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: Colors.purple,
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 32,
+                              vertical: 16,
+                            ),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                          ),
+                        ),
                       ],
                     ),
-                  ],
-                ),
-              ),
-
-              Expanded(
-                child: Consumer<AppProvider>(
-                  builder: (context, provider, child) {
-                    return ListView(
-                      padding: const EdgeInsets.all(24),
-                      children: [
-                        // Location Status
-                        Container(
-                          padding: const EdgeInsets.all(24),
-                          decoration: BoxDecoration(
-                            color: Colors.white,
-                            border: Border.all(color: Colors.grey[300]!),
-                            borderRadius: BorderRadius.circular(24),
-                          ),
-                          child: Column(
-                            children: [
-                              Row(
-                                children: [
-                                  Container(
-                                    width: 48,
-                                    height: 48,
-                                    decoration: BoxDecoration(
-                                      gradient: LinearGradient(colors: [Colors.blue[500]!, Colors.blue[600]!]),
-                                      shape: BoxShape.circle,
-                                    ),
-                                    child: const Icon(Icons.navigation, color: Colors.white),
-                                  ),
-                                  const SizedBox(width: 12),
-                                  const Expanded(
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        Text('Location Active', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-                                        Row(
-                                          children: [
-                                            Icon(Icons.circle, size: 8, color: Colors.green),
-                                            SizedBox(width: 6),
-                                            Text('Live tracking', style: TextStyle(fontSize: 14, color: Colors.green, fontWeight: FontWeight.w500)),
-                                          ],
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 16),
-                              Container(
-                                padding: const EdgeInsets.all(16),
-                                decoration: BoxDecoration(
-                                  color: Colors.grey[50],
-                                  border: Border.all(color: Colors.grey[300]!),
-                                  borderRadius: BorderRadius.circular(16),
-                                ),
-                                child: Row(
-                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                  children: [
-                                    Text('ACCURACY', style: TextStyle(fontSize: 12, color: Colors.grey[500])),
-                                    Text('±${_accuracy}m', style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
-                                  ],
-                                ),
-                              ),
-                            ],
+                  ),
+                )
+              : SingleChildScrollView(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      // Status Banner
+                      Container(
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            colors: [Colors.purple, Colors.purple[700]!],
                           ),
                         ),
-
-                        const SizedBox(height: 24),
-
-                        // Map Preview
-                        Container(
-                          height: 256,
-                          decoration: BoxDecoration(
-                            color: Colors.white,
-                            border: Border.all(color: Colors.grey[300]!),
-                            borderRadius: BorderRadius.circular(24),
-                            gradient: LinearGradient(colors: [Colors.blue[100]!, Colors.purple[100]!]),
-                          ),
-                          child: Stack(
-                            alignment: Alignment.center,
-                            children: [
-                              const Icon(Icons.location_on, size: 64, color: Colors.red),
-                              Positioned(
-                                top: 16,
-                                right: 16,
-                                child: ElevatedButton.icon(
-                                  onPressed: () {},
-                                  icon: const Icon(Icons.public, size: 16),
-                                  label: const Text('Open in Maps'),
-                                  style: ElevatedButton.styleFrom(
-                                    backgroundColor: Colors.white,
-                                    foregroundColor: Colors.grey[700],
-                                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                                  ),
-                                ),
+                        child: Row(
+                          children: [
+                            Container(
+                              width: 12,
+                              height: 12,
+                              decoration: const BoxDecoration(
+                                color: Colors.greenAccent,
+                                shape: BoxShape.circle,
                               ),
+                            ),
+                            const SizedBox(width: 12),
+                            const Text(
+                              'Location Active',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 16,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+
+                      // Map Placeholder
+                      Container(
+                        height: 250,
+                        margin: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
+                            colors: [
+                              Colors.purple[100]!,
+                              Colors.blue[100]!,
                             ],
                           ),
+                          borderRadius: BorderRadius.circular(16),
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.purple.withOpacity(0.3),
+                              blurRadius: 10,
+                              offset: const Offset(0, 4),
+                            ),
+                          ],
                         ),
-
-                        const SizedBox(height: 24),
-
-                        // Coordinates
-                        Container(
-                          padding: const EdgeInsets.all(24),
-                          decoration: BoxDecoration(
-                            color: Colors.white,
-                            border: Border.all(color: Colors.grey[300]!),
-                            borderRadius: BorderRadius.circular(24),
-                          ),
-                          child: Column(
-                            children: [
-                              Row(
-                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                children: [
-                                  const Text('GPS Coordinates', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-                                  IconButton(
-                                    icon: Icon(_copied ? Icons.check_circle : Icons.copy, color: _copied ? Colors.green : Colors.grey[600]),
-                                    onPressed: _copyCoordinates,
+                        child: Stack(
+                          alignment: Alignment.center,
+                          children: [
+                            Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Icon(
+                                  Icons.location_on,
+                                  size: 80,
+                                  color: Colors.purple[700],
+                                ),
+                                const SizedBox(height: 8),
+                                Text(
+                                  'Your Current Location',
+                                  style: TextStyle(
+                                    color: Colors.purple[900],
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.bold,
                                   ),
-                                ],
-                              ),
-                              const SizedBox(height: 16),
-                              Container(
-                                padding: const EdgeInsets.all(16),
-                                decoration: BoxDecoration(
-                                  gradient: LinearGradient(colors: [Colors.blue[50]!, Colors.blue[100]!]),
-                                  border: Border.all(color: Colors.blue[200]!),
-                                  borderRadius: BorderRadius.circular(16),
                                 ),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text('LATITUDE', style: TextStyle(fontSize: 12, color: Colors.blue[600], fontWeight: FontWeight.w600)),
-                                    const SizedBox(height: 4),
-                                    Text('${_lat.toStringAsFixed(6)}°', style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: Colors.blue[900], fontFamily: 'monospace')),
-                                  ],
-                                ),
-                              ),
-                              const SizedBox(height: 16),
-                              Container(
-                                padding: const EdgeInsets.all(16),
-                                decoration: BoxDecoration(
-                                  gradient: LinearGradient(colors: [Colors.purple[50]!, Colors.purple[100]!]),
-                                  border: Border.all(color: Colors.purple[200]!),
-                                  borderRadius: BorderRadius.circular(16),
-                                ),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text('LONGITUDE', style: TextStyle(fontSize: 12, color: Colors.purple[600], fontWeight: FontWeight.w600)),
-                                    const SizedBox(height: 4),
-                                    Text('${_lng.toStringAsFixed(6)}°', style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: Colors.purple[900], fontFamily: 'monospace')),
-                                  ],
-                                ),
-                              ),
-                              if (_copied) ...[
-                                const SizedBox(height: 12),
-                                const Text('Coordinates copied to clipboard!', style: TextStyle(color: Colors.green, fontWeight: FontWeight.w500)),
                               ],
-                            ],
+                            ),
+                            Positioned(
+                              bottom: 16,
+                              right: 16,
+                              child: FloatingActionButton.extended(
+                                onPressed: _openInMaps,
+                                backgroundColor: Colors.white,
+                                icon: Icon(Icons.map, color: Colors.purple[700]),
+                                label: Text(
+                                  'Open in Maps',
+                                  style: TextStyle(
+                                    color: Colors.purple[700],
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+
+                      // Location Details Card
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 16.0),
+                        child: Card(
+                          elevation: 4,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(16),
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.all(20),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Icon(Icons.location_on, color: Colors.purple[700]),
+                                    const SizedBox(width: 8),
+                                    const Text(
+                                      'Location Details',
+                                      style: TextStyle(
+                                        fontSize: 20,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const Divider(height: 24),
+                                if (_currentPosition != null) ...[
+                                  _buildDetailRow(
+                                    icon: Icons.my_location,
+                                    label: 'Latitude',
+                                    value: _currentPosition!.latitude.toStringAsFixed(6),
+                                    onTap: _copyCoordinates,
+                                  ),
+                                  const SizedBox(height: 12),
+                                  _buildDetailRow(
+                                    icon: Icons.my_location,
+                                    label: 'Longitude',
+                                    value: _currentPosition!.longitude.toStringAsFixed(6),
+                                    onTap: _copyCoordinates,
+                                  ),
+                                  const SizedBox(height: 12),
+                                  _buildDetailRow(
+                                    icon: Icons.gps_fixed,
+                                    label: 'Accuracy',
+                                    value: '${_currentPosition!.accuracy.toStringAsFixed(1)} meters',
+                                  ),
+                                  const SizedBox(height: 12),
+                                  _buildDetailRow(
+                                    icon: Icons.speed,
+                                    label: 'Speed',
+                                    value: '${(_currentPosition!.speed * 3.6).toStringAsFixed(1)} km/h',
+                                  ),
+                                  const SizedBox(height: 12),
+                                  _buildDetailRow(
+                                    icon: Icons.home,
+                                    label: 'Address',
+                                    value: _currentAddress,
+                                    isAddress: true,
+                                  ),
+                                ] else
+                                  const Center(
+                                    child: Padding(
+                                      padding: EdgeInsets.all(16.0),
+                                      child: Text('No location data available'),
+                                    ),
+                                  ),
+                              ],
+                            ),
                           ),
                         ),
+                      ),
 
-                        const SizedBox(height: 24),
+                      const SizedBox(height: 24),
 
-                        // Share with Contacts
-                        Container(
-                          padding: const EdgeInsets.all(24),
-                          decoration: BoxDecoration(
-                            color: Colors.white,
-                            border: Border.all(color: Colors.grey[300]!),
-                            borderRadius: BorderRadius.circular(24),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  Container(
-                                    width: 40,
-                                    height: 40,
-                                    decoration: BoxDecoration(
-                                      gradient: LinearGradient(colors: [Colors.green[500]!, Colors.green[600]!]),
-                                      shape: BoxShape.circle,
-                                    ),
-                                    child: const Icon(Icons.share, color: Colors.white, size: 20),
+                      // Action Buttons
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 16.0),
+                        child: Column(
+                          children: [
+                            // Open in Maps Button
+                            SizedBox(
+                              width: double.infinity,
+                              child: ElevatedButton.icon(
+                                onPressed: _currentPosition != null ? _openInMaps : null,
+                                icon: const Icon(Icons.map, size: 24),
+                                label: const Text(
+                                  'Open in Maps',
+                                  style: TextStyle(
+                                    fontSize: 18,
+                                    fontWeight: FontWeight.bold,
                                   ),
-                                  const SizedBox(width: 12),
-                                  const Text('Share Location', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-                                ],
-                              ),
-                              const SizedBox(height: 16),
-                              ...provider.contacts.map((contact) {
-                                final isSelected = _selectedContacts.contains(contact.id);
-                                return Padding(
-                                  padding: const EdgeInsets.only(bottom: 12),
-                                  child: InkWell(
-                                    onTap: () {
-                                      setState(() {
-                                        if (isSelected) {
-                                          _selectedContacts.remove(contact.id);
-                                        } else {
-                                          _selectedContacts.add(contact.id);
-                                        }
-                                      });
-                                    },
-                                    child: Container(
-                                      padding: const EdgeInsets.all(16),
-                                      decoration: BoxDecoration(
-                                        color: isSelected ? Colors.blue[50] : Colors.grey[50],
-                                        border: Border.all(color: isSelected ? Colors.blue : Colors.grey[300]!, width: 2),
-                                        borderRadius: BorderRadius.circular(16),
-                                      ),
-                                      child: Row(
-                                        children: [
-                                          Container(
-                                            width: 40,
-                                            height: 40,
-                                            decoration: BoxDecoration(
-                                              color: isSelected ? Colors.blue : Colors.grey[300],
-                                              shape: BoxShape.circle,
-                                            ),
-                                            child: Center(
-                                              child: Text(
-                                                contact.name[0],
-                                                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
-                                              ),
-                                            ),
-                                          ),
-                                          const SizedBox(width: 12),
-                                          Expanded(
-                                            child: Column(
-                                              crossAxisAlignment: CrossAxisAlignment.start,
-                                              children: [
-                                                Text(contact.name, style: const TextStyle(fontWeight: FontWeight.w600)),
-                                                Text(contact.phone, style: TextStyle(fontSize: 12, color: Colors.grey[600])),
-                                              ],
-                                            ),
-                                          ),
-                                          if (isSelected) const Icon(Icons.check_circle, color: Colors.blue),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
-                                );
-                              }).toList(),
-                              const SizedBox(height: 16),
-                              ElevatedButton(
-                                onPressed: _selectedContacts.isEmpty || _isSharing ? null : () => _shareLocation(provider),
+                                ),
                                 style: ElevatedButton.styleFrom(
-                                  backgroundColor: Colors.blue[700],
+                                  backgroundColor: Colors.purple,
                                   foregroundColor: Colors.white,
-                                  padding: const EdgeInsets.symmetric(vertical: 16),
-                                  minimumSize: const Size(double.infinity, 56),
-                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                                ),
-                                child: Text(
-                                  _isSharing ? 'Sharing...' : 'Share with ${_selectedContacts.length} ${_selectedContacts.length == 1 ? "Contact" : "Contacts"}',
-                                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                                  padding: const EdgeInsets.symmetric(vertical: 18),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  elevation: 4,
                                 ),
                               ),
-                            ],
-                          ),
+                            ),
+                            const SizedBox(height: 12),
+
+                            // Copy Coordinates Button
+                            SizedBox(
+                              width: double.infinity,
+                              child: OutlinedButton.icon(
+                                onPressed: _currentPosition != null ? _copyCoordinates : null,
+                                icon: const Icon(Icons.copy, size: 20),
+                                label: const Text(
+                                  'Copy Coordinates',
+                                  style: TextStyle(
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: Colors.purple,
+                                  side: const BorderSide(color: Colors.purple, width: 2),
+                                  padding: const EdgeInsets.symmetric(vertical: 16),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+
+                            // Share Location Button
+                            SizedBox(
+                              width: double.infinity,
+                              child: ElevatedButton.icon(
+                                onPressed: _currentPosition != null ? _shareLocation : null,
+                                icon: const Icon(Icons.share_location, size: 24),
+                                label: const Text(
+                                  'Share Location',
+                                  style: TextStyle(
+                                    fontSize: 18,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: Colors.blue,
+                                  foregroundColor: Colors.white,
+                                  padding: const EdgeInsets.symmetric(vertical: 18),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  elevation: 4,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+
+                            // Send SOS with Location
+                            SizedBox(
+                              width: double.infinity,
+                              child: ElevatedButton.icon(
+                                onPressed: _currentPosition != null
+                                    ? () async {
+                                        final provider = Provider.of<AppProvider>(
+                                          context,
+                                          listen: false,
+                                        );
+                                        await provider.sendEmergencyAlert();
+                                        _showSnackBar(
+                                          'Emergency alert sent!',
+                                          Colors.red,
+                                        );
+                                      }
+                                    : null,
+                                icon: const Icon(Icons.sos, size: 24),
+                                label: const Text(
+                                  'Send SOS with Location',
+                                  style: TextStyle(
+                                    fontSize: 18,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: Colors.red,
+                                  foregroundColor: Colors.white,
+                                  padding: const EdgeInsets.symmetric(vertical: 18),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  elevation: 4,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
-                      ],
-                    );
-                  },
+                      ),
+
+                      const SizedBox(height: 32),
+                    ],
+                  ),
                 ),
+    );
+  }
+
+  Widget _buildDetailRow({
+    required IconData icon,
+    required String label,
+    required String value,
+    bool isAddress = false,
+    VoidCallback? onTap,
+  }) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(8),
+      child: Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: Colors.grey[50],
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: Colors.grey[200]!),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(icon, size: 24, color: Colors.purple[700]),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    label,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.grey[600],
+                      letterSpacing: 0.5,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    value,
+                    style: TextStyle(
+                      fontSize: isAddress ? 14 : 16,
+                      fontWeight: FontWeight.w500,
+                      color: Colors.grey[900],
+                    ),
+                  ),
+                ],
               ),
-            ],
-          ),
+            ),
+            if (onTap != null)
+              Icon(Icons.copy, size: 16, color: Colors.grey[400]),
+          ],
         ),
       ),
     );

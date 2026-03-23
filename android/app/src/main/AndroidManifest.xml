@@ -3,6 +3,8 @@
         android:label="sheild_ai"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
+        <!-- Location Permissions for SHEild AI - Live Location Tracking -->
+
         <activity
             android:name=".MainActivity"
             android:exported="true"
